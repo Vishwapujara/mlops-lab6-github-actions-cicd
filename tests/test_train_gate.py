@@ -19,7 +19,8 @@ def candidate(**test):
 @pytest.fixture(scope="module")
 def trained(tmp_path_factory):
     out = tmp_path_factory.mktemp("artifacts")
-    result = train.main(["--out", str(out), "--n-estimators", "60"])
+    # Pin the settings: unit tests must not depend on whatever experiment params.yaml currently holds.
+    result = train.main(["--out", str(out), "--n-estimators", "60", "--calibration", "isotonic"])
     return out, result
 
 
