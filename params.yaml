@@ -1,0 +1,24 @@
+# Everything the pipeline needs to know. Changing this file in a pull request triggers the
+# model report workflow, which trains the change and comments the comparison on the PR.
+
+data:
+  path: data/spambase.csv
+  test_size: 0.2          # held-out test set (never used for training or calibration)
+  calibration_size: 0.25  # share of the remaining rows used to calibrate probabilities
+  seed: 42
+
+model:
+  n_estimators: 300
+  max_depth: null
+  min_samples_leaf: 1
+  calibration: isotonic   # isotonic | sigmoid | none
+
+# Quality gate. Absolute bars apply to every model; the "max_*_change" bars compare the
+# candidate with the model currently in production (the latest GitHub Release).
+gate:
+  min_roc_auc: 0.95
+  min_f1: 0.90
+  max_brier: 0.06
+  max_ece: 0.04
+  max_roc_auc_drop: 0.003
+  max_brier_increase: 0.003
