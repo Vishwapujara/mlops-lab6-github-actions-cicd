@@ -1,0 +1,71 @@
+# Continuous training + delivery: runs the model pipeline and, if the candidate passes the
+# quality gate, publishes it as a GitHub Release (model + metrics + model card + plot).
+# The latest release IS the production model - the next run compares against it.
+name: Train and release model
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "data/**", "params.yaml", ".github/workflows/model-pipeline.yml",
+            ".github/workflows/train-and-release.yml"]
+  schedule:
+    - cron: "0 6 * * 1"        # every Monday 06:00 UTC: retrain even if nothing changed
+  workflow_dispatch:           # "Run workflow" button, with optional overrides
+    inputs:
+      n_estimators:
+        description: Number of trees (empty = params.yaml)
+        type: string
+        default: ""
+      calibration:
+        description: Calibration method
+        type: choice
+        options: [params.yaml, isotonic, sigmoid, none]
+        default: params.yaml
+
+permissions:
+  contents: read
+
+# Never run two releases at once; queue instead of cancelling (a release may be half-published).
+concurrency:
+  group: train-and-release
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    uses: ./.github/workflows/model-pipeline.yml
+    with:
+      n_estimators: ${{ inputs.n_estimators || '' }}
+      calibration: ${{ inputs.calibration != 'params.yaml' && inputs.calibration || '' }}
+
+  release:
+    needs: pipeline
+    if: needs.pipeline.outputs.promote == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write          # only this job can create releases
+    environment:
+      name: production         # shows up under Deployments with a link to the release
+      url: ${{ steps.publish.outputs.url }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: candidate-model
+          path: artifacts
+      - uses: actions/download-artifact@v8
+        with:
+          name: gate-report
+          path: .
+
+      - name: Publish GitHub Release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: model-v${{ github.run_number }}
+        run: |
+          gh release create "$TAG" \
+            artifacts/model.joblib artifacts/metrics.json artifacts/model_card.md artifacts/reliability.png \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Spam model $TAG (${{ github.event_name }})" --notes-file report.md
+          echo "url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_OUTPUT"
+          echo "### 🚀 Released [$TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"

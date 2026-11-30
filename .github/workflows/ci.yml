@@ -1,0 +1,53 @@
+# Code checks on every push and pull request: lint once, then test on three Python versions.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "original/**", "screenshots/**"]
+  pull_request:
+    paths-ignore: ["**.md", "original/**", "screenshots/**"]
+
+permissions:
+  contents: read
+
+# A new push to the same branch/PR cancels the run that is now outdated.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-env
+        with:
+          requirements: requirements-dev.txt
+      - name: Ruff
+        run: ruff check src tests --output-format=github   # annotations appear inline on the PR diff
+
+  test:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false            # see every Python version's result, not just the first failure
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-env
+        with:
+          python-version: ${{ matrix.python-version }}
+          requirements: requirements-dev.txt
+      - name: Pytest
+        run: pytest -v --junitxml=reports/junit-${{ matrix.python-version }}.xml
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report-py${{ matrix.python-version }}
+          path: reports/
+          retention-days: 14

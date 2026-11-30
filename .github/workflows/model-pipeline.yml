@@ -1,0 +1,95 @@
+# Reusable workflow: train -> calibrate -> evaluate -> quality gate against production.
+# Called by train-and-release.yml (main branch, schedule, manual) and pr-model-report.yml (pull requests),
+# so the exact same pipeline runs in both places. It only needs read access; callers add write
+# permissions for the jobs that publish (release, PR comment).
+name: Model pipeline
+
+on:
+  workflow_call:
+    inputs:
+      n_estimators:
+        description: Override params.yaml model.n_estimators (empty = use params.yaml)
+        type: string
+        default: ""
+      calibration:
+        description: Override params.yaml model.calibration (empty = use params.yaml)
+        type: string
+        default: ""
+    outputs:
+      promote:
+        description: "true if the candidate passed every check"
+        value: ${{ jobs.gate.outputs.promote }}
+
+permissions:
+  contents: read
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-env
+
+      - name: Train, calibrate and evaluate
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          N_ESTIMATORS: ${{ inputs.n_estimators }}
+          CALIBRATION: ${{ inputs.calibration }}
+        run: |
+          args=()
+          [ -n "$N_ESTIMATORS" ] && args+=(--n-estimators "$N_ESTIMATORS")
+          [ -n "$CALIBRATION" ] && args+=(--calibration "$CALIBRATION")
+          python -m spam.train --params params.yaml --out artifacts "${args[@]}"
+
+      - name: Upload candidate model
+        uses: actions/upload-artifact@v7
+        with:
+          name: candidate-model
+          path: artifacts/
+          retention-days: 30
+
+  gate:
+    needs: train
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      promote: ${{ steps.gate.outputs.promote }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-env
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: candidate-model
+          path: artifacts
+
+      # The model in production is the latest GitHub Release; fetch only its metrics.
+      - name: Fetch production model metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release download --pattern metrics.json --dir champion 2>/dev/null; then
+            echo "Comparing against production release $(gh release view --json tagName -q .tagName)"
+          else
+            echo "No production model released yet - absolute bars only"
+          fi
+
+      - name: Quality gate
+        id: gate
+        run: python -m spam.gate --candidate artifacts/metrics.json --champion champion/metrics.json --report report.md
+
+      - name: Write job summary
+        if: always()
+        run: |
+          [ -f report.md ] && cat report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Model card and reliability plot: see the \`candidate-model\` artifact." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload gate report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gate-report
+          path: report.md
+          retention-days: 30

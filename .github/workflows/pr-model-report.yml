@@ -1,0 +1,51 @@
+# On a pull request that changes the model (code, data or params), train the PR's version,
+# gate it against production, and post the comparison as a PR comment. A failing gate makes
+# the check red, so the change can't be merged unnoticed. Nothing is released from a PR.
+name: Model report on pull request
+
+on:
+  pull_request:
+    paths: ["src/**", "data/**", "params.yaml", ".github/workflows/model-pipeline.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-model-report-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pipeline:
+    uses: ./.github/workflows/model-pipeline.yml
+
+  comment:
+    needs: pipeline
+    if: always() && needs.pipeline.result != 'cancelled'   # comment even when the gate fails
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: gate-report
+          path: .
+
+      # One comment per PR, updated on every push (found by a hidden marker), instead of a new comment each time.
+      - name: Post or update the model report
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require("fs");
+            const marker = "<!-- model-report -->";
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = fs.readFileSync("report.md", "utf8") +
+              `\n_Commit ${context.payload.pull_request.head.sha.slice(0, 7)} · [workflow run](${run})_`;
+            const { data: comments } = await github.rest.issues.listComments({
+              ...context.repo, issue_number: context.issue.number, per_page: 100 });
+            const existing = comments.find(c => c.user.type === "Bot" && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+            }
