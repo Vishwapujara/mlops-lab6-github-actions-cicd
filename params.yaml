@@ -11,7 +11,7 @@ model:
   n_estimators: 300
   max_depth: null
   min_samples_leaf: 1
-  calibration: isotonic   # isotonic | sigmoid | none
+  calibration: none       # isotonic | sigmoid | none
 
 # Quality gate. Absolute bars apply to every model; the "max_*_change" bars compare the
 # candidate with the model currently in production (the latest GitHub Release).
